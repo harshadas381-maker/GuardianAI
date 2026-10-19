@@ -3,6 +3,8 @@ import re
 import joblib
 import numpy as np
 
+from functools import lru_cache
+
 from deep_translator import GoogleTranslator
 from langdetect import detect, DetectorFactory
 
@@ -394,14 +396,27 @@ def detect_language(text: str) -> str:
 # Translation
 # ============================================================
 
+
+@lru_cache(maxsize=512)
+def _cached_google_translation(text: str) -> str:
+    """Cache successful translations for repeated text."""
+    translated = GoogleTranslator(
+        source="auto",
+        target="en",
+    ).translate(text)
+
+    if not translated or not translated.strip():
+        raise ValueError("Empty translation returned.")
+
+    return translated.strip()
+
+
 def translate_to_english(text: str) -> tuple[str, str, bool]:
     """
     Return (processed_text, detected_language, translation_succeeded).
-
-    English is returned unchanged. If translation fails for
-    non-English text, the status is False so classification stops.
+    English text is returned unchanged. Failed translations are
+    not treated as successful classifications.
     """
-
     text = text.strip()
     language = detect_language(text)
 
@@ -412,22 +427,13 @@ def translate_to_english(text: str) -> tuple[str, str, bool]:
         return text, language, True
 
     try:
-        translated = GoogleTranslator(
-            source="auto",
-            target="en",
-        ).translate(text)
-
-        if translated and translated.strip():
-            return translated.strip(), language, True
-
-        print("Translation warning: empty translation returned.")
+        translated = _cached_google_translation(text)
+        return translated, language, True
 
     except Exception as e:
         print("Translation warning:", repr(e))
 
-    # Never pretend the original untranslated text was translated.
     return text, language, False
-
 
 # ============================================================
 # Standard Needs Review Result
