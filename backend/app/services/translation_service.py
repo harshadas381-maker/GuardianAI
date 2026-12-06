@@ -4,8 +4,6 @@ import json
 import os
 import httpx
 
-import torch
-from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 
 MAX_INPUT_LENGTH = 128
@@ -23,6 +21,8 @@ MODEL_NAMES = {
 @lru_cache(maxsize=4)
 def _load_model(language: str):
     """Load and cache one local translation model on CPU."""
+    import torch
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
     model_name = MODEL_NAMES[language]
 
     tokenizer = AutoTokenizer.from_pretrained(
