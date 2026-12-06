@@ -1,12 +1,18 @@
+﻿
 import os
 import re
 import joblib
 import numpy as np
 
 from functools import lru_cache
-
 from deep_translator import GoogleTranslator
 from langdetect import detect, DetectorFactory
+from app.services.translation_service import (
+    translate_hindi_to_english,
+    translate_marathi_to_english,
+    translate_bengali_to_english,
+    translate_urdu_to_english,
+)
 
 
 # ============================================================
@@ -16,15 +22,15 @@ from langdetect import detect, DetectorFactory
 DetectorFactory.seed = 0
 
 
-
 # ============================================================
-# GuardianAI V3 Model — Local or Private Hugging Face
+# GuardianAI V3 Model - Local or Private Hugging Face
 # ============================================================
 
 MODEL_FILENAME = "guardianai_tfidf_char_word_v3_weighted.joblib"
+
 MODEL_REPO_ID = os.getenv(
     "HF_MODEL_REPO",
-    "harshada14/guardianai-model"
+    "harshada14/guardianai-model",
 )
 
 LOCAL_MODEL_PATH = os.path.abspath(
@@ -37,8 +43,10 @@ LOCAL_MODEL_PATH = os.path.abspath(
     )
 )
 
-# Allow an optional custom model path for deployment.
-MODEL_PATH = os.getenv("GUARDIANAI_MODEL_PATH", LOCAL_MODEL_PATH)
+MODEL_PATH = os.getenv(
+    "GUARDIANAI_MODEL_PATH",
+    LOCAL_MODEL_PATH,
+)
 
 print("=" * 60)
 print("Loading GuardianAI V3 model...")
@@ -46,19 +54,21 @@ print("=" * 60)
 
 try:
     if os.path.isfile(MODEL_PATH):
-        # Use the existing local model when available.
         print("Loading local model:", MODEL_PATH)
     else:
-        # Download the model from the private Hugging Face repository.
         from huggingface_hub import hf_hub_download
 
         hf_token = os.getenv("HF_TOKEN")
+
         if not hf_token:
             raise RuntimeError(
-                "Model file not found locally and HF_TOKEN is not configured."
+                "Model file not found locally and HF_TOKEN "
+                "is not configured."
             )
 
-        print("Downloading model from private Hugging Face repository...")
+        print(
+            "Downloading model from private Hugging Face repository..."
+        )
 
         MODEL_PATH = hf_hub_download(
             repo_id=MODEL_REPO_ID,
@@ -78,6 +88,7 @@ except Exception as e:
     print("ERROR loading GuardianAI V3 model:")
     print(repr(e))
     model = None
+
 
 # ============================================================
 # Labels
@@ -134,6 +145,8 @@ OBVIOUS_ABUSE_PATTERNS = [
     r"\byou're dumb\b",
     r"\byou are useless\b",
     r"\byou're useless\b",
+    r"\byou are weak\b",
+    r"\byou're weak\b",
     r"\byou are terrible\b",
     r"\byou're terrible\b",
     r"\byou are a terrible person\b",
@@ -221,34 +234,22 @@ def detect_obvious_abuse(text: str):
 # ============================================================
 
 def detect_script(text: str) -> str:
-    """Identify the writing script used in the input."""
+    """Identify the writing script, ignoring the Devanagari danda punctuation."""
+    script_ranges = [
+        ("Bengali", r"[\u0980-\u09FF]"),
+        ("Gujarati", r"[\u0A80-\u0AFF]"),
+        ("Punjabi", r"[\u0A00-\u0A7F]"),
+        ("Tamil", r"[\u0B80-\u0BFF]"),
+        ("Telugu", r"[\u0C00-\u0C7F]"),
+        ("Kannada", r"[\u0C80-\u0CFF]"),
+        ("Malayalam", r"[\u0D00-\u0D7F]"),
+        ("Urdu", r"[\u0600-\u06FF]"),
+        ("Devanagari", r"[\u0900-\u0963\u0966-\u097F]"),
+    ]
 
-    if re.search(r"[\u0900-\u097F]", text):
-        return "Devanagari"
-
-    if re.search(r"[\u0980-\u09FF]", text):
-        return "Bengali"
-
-    if re.search(r"[\u0A80-\u0AFF]", text):
-        return "Gujarati"
-
-    if re.search(r"[\u0A00-\u0A7F]", text):
-        return "Punjabi"
-
-    if re.search(r"[\u0B80-\u0BFF]", text):
-        return "Tamil"
-
-    if re.search(r"[\u0C00-\u0C7F]", text):
-        return "Telugu"
-
-    if re.search(r"[\u0C80-\u0CFF]", text):
-        return "Kannada"
-
-    if re.search(r"[\u0D00-\u0D7F]", text):
-        return "Malayalam"
-
-    if re.search(r"[\u0600-\u06FF]", text):
-        return "Urdu"
+    for script, pattern in script_ranges:
+        if re.search(pattern, text):
+            return script
 
     return "Latin"
 
@@ -272,6 +273,27 @@ HINGLISH_WORDS = {
     "jao", "aaja", "aao",
 }
 
+ROMAN_MARATHI_WORDS = {
+    "khup", "ahes", "ahe", "aahe", "aahes",
+    "majha", "majhi", "majhe", "mazha", "mazhi", "mazhe",
+    "tujha", "tujhi", "tujhe", "mala", "tula",
+    "kasa", "kashi", "kashe", "kay", "nako", "vait",
+    "changla", "changli", "changale", "dvesh",
+    "kartos", "kartes", "boltos", "boltes",
+    "tithe", "zhala", "zali", "zale",
+    "madat", "kara", "kar",
+}
+
+
+def is_roman_marathi(text: str) -> bool:
+    """Detect common Marathi words written in Roman script."""
+    words = re.findall(r"[a-zA-Z]+", text.lower())
+
+    if not words:
+        return False
+
+    matches = sum(word in ROMAN_MARATHI_WORDS for word in words)
+    return matches >= 2
 
 def is_hinglish(text: str) -> bool:
     """Detect common Hindi words written in Roman script."""
@@ -281,7 +303,11 @@ def is_hinglish(text: str) -> bool:
     if not words:
         return False
 
-    matches = sum(word in HINGLISH_WORDS for word in words)
+    matches = sum(
+        word in HINGLISH_WORDS
+        for word in words
+    )
+
     return matches >= 2
 
 
@@ -302,27 +328,29 @@ def detect_language(text: str) -> str:
 
     script = detect_script(text)
 
-    # --------------------------------------------------------
     # Latin / Roman script
-    # --------------------------------------------------------
-
     if script == "Latin":
+        if is_roman_marathi(text):
+            return "Marathi"
+
         if is_hinglish(text):
             return "Hinglish"
 
         try:
             detected = detect(text)
-            return LANGUAGE_NAMES.get(detected, "English")
+            return LANGUAGE_NAMES.get(detected, "Unknown")
+
         except Exception as e:
             print("Language detection warning:", repr(e))
             return "Unknown"
 
-    # --------------------------------------------------------
     # Devanagari: Hindi or Marathi
-    # --------------------------------------------------------
-
     if script == "Devanagari":
-        normalized = re.sub(r"\s+", " ", text.lower().strip())
+        normalized = re.sub(
+            r"\s+",
+            " ",
+            text.lower().strip(),
+        )
 
         words = set(
             re.findall(r"[\u0900-\u097F]+", normalized)
@@ -359,10 +387,10 @@ def detect_language(text: str) -> str:
         if hindi_score > marathi_score:
             return "Hindi"
 
-        if words.intersection({"आहेस", "तुला", "मला", "तुम्हाला"}):
+        if words.intersection({"\u0906\u0939\u0947\u0938", "\u0924\u0941\u0932\u093e", "\u092e\u0932\u093e", "\u0924\u0941\u092e\u094d\u0939\u093e\u0932\u093e"}):
             return "Marathi"
 
-        if "मुझे" in words or "तुम्हें" in words:
+        if "\u092e\u0941\u091d\u0947" in words or "\u0924\u0941\u092e\u094d\u0939\u0947\u0902" in words:
             return "Hindi"
 
         try:
@@ -373,6 +401,7 @@ def detect_language(text: str) -> str:
 
             if detected == "hi":
                 return "Hindi"
+
         except Exception as e:
             print("Devanagari detection warning:", repr(e))
 
@@ -393,13 +422,57 @@ def detect_language(text: str) -> str:
 
 
 # ============================================================
+# Known Hinglish Phrase Fallback
+# ============================================================
+
+# This deliberately supports only exact, reviewed phrases.
+# It is not a general-purpose Hinglish translator.
+
+KNOWN_HINGLISH_PHRASES = {
+    "tum kamjor ho": "you are weak",
+    "tum kamzor ho": "you are weak",
+    "tum pagal ho": "you are crazy",
+    "tum bekar ho": "you are useless",
+        # Reviewed Roman Marathi phrases
+    "tu khup stupid ahes": "you are very stupid",
+    "tu majha dvesh kartos": "you hate me",
+    "tu kasa ahes": "how are you",
+    "\u0924\u0942 \u0915\u0938\u093e \u0906\u0939\u0947\u0938": "how are you",
+}
+
+
+def translate_known_hinglish_phrase(
+    text: str,
+) -> str | None:
+    """
+    Return a translation only for explicitly supported phrases.
+    Return None for any phrase that is not in the reviewed list.
+    """
+
+    normalized = re.sub(
+        r"\s+",
+        " ",
+        text.lower().strip(),
+    )
+
+    # Ignore common surrounding punctuation for exact matching.
+    normalized = re.sub(
+        r"^[^\w]+|[^\w]+$",
+        "",
+        normalized,
+    )
+
+    return KNOWN_HINGLISH_PHRASES.get(normalized)
+
+
+# ============================================================
 # Translation
 # ============================================================
 
-
 @lru_cache(maxsize=512)
 def _cached_google_translation(text: str) -> str:
-    """Cache successful translations for repeated text."""
+    """Cache successful Google translations for repeated text."""
+
     translated = GoogleTranslator(
         source="auto",
         target="en",
@@ -411,12 +484,23 @@ def _cached_google_translation(text: str) -> str:
     return translated.strip()
 
 
-def translate_to_english(text: str) -> tuple[str, str, bool]:
+def translate_to_english(
+    text: str,
+) -> tuple[str, str, bool]:
     """
-    Return (processed_text, detected_language, translation_succeeded).
-    English text is returned unchanged. Failed translations are
-    not treated as successful classifications.
+    Translate input to English and report translation status.
+
+    English text is returned unchanged.
+    Known Hinglish phrases use the reviewed phrase map.
+    Devanagari Marathi uses the private IndicTrans2 Space.
+    Hindi, Bengali and Urdu are safely rejected until validated.
+    Other supported non-English text uses Google translation.
+    Failed translations are never treated as successful.
+
+    Returns:
+        (processed_text, detected_language, translation_succeeded)
     """
+
     text = text.strip()
     language = detect_language(text)
 
@@ -426,14 +510,38 @@ def translate_to_english(text: str) -> tuple[str, str, bool]:
     if language == "English":
         return text, language, True
 
+    # Try explicitly reviewed Hinglish and Roman Marathi phrases first.
+    if language in ("Hinglish", "Marathi"):
+        known_translation = translate_known_hinglish_phrase(text)
+        if known_translation:
+            return known_translation, language, True
+
+    # Translate Devanagari Marathi through the private IndicTrans2 Space.
+    if language == "Marathi" and any(
+        "\u0900" <= char <= "\u097F" for char in text
+    ):
+        translated, succeeded = translate_marathi_to_english(text)
+        if succeeded and translated.strip():
+            return translated.strip(), language, True
+        return text, language, False
+
+    # Local Hindi, Bengali and Urdu models have not passed
+    # translation-quality validation. Do not classify their output.
+    if language in ("Hindi", "Bengali", "Urdu"):
+        return text, language, False
+
+    # Then try the existing Google translation service.
     try:
         translated = _cached_google_translation(text)
+
         return translated, language, True
 
     except Exception as e:
         print("Translation warning:", repr(e))
 
+    # Do not claim untranslated text was successfully translated.
     return text, language, False
+
 
 # ============================================================
 # Standard Needs Review Result
@@ -470,10 +578,7 @@ def analyze_toxicity(text: str) -> dict:
 
     original_text = text.strip()
 
-    # --------------------------------------------------------
     # Empty input
-    # --------------------------------------------------------
-
     if not original_text:
         return {
             "prediction": "No Text",
@@ -488,10 +593,7 @@ def analyze_toxicity(text: str) -> dict:
             "message": "Please enter some text to analyze.",
         }
 
-    # --------------------------------------------------------
     # Detect language and translate
-    # --------------------------------------------------------
-
     processed_text, language, translation_succeeded = (
         translate_to_english(original_text)
     )
@@ -504,10 +606,7 @@ def analyze_toxicity(text: str) -> dict:
     print("Translation successful:", translation_succeeded)
     print("=" * 60)
 
-    # --------------------------------------------------------
-    # Do not classify untranslated non-English text
-    # --------------------------------------------------------
-
+    # Never classify untranslated non-English text.
     if language != "English" and not translation_succeeded:
         return needs_review_result(
             language=language,
@@ -519,10 +618,7 @@ def analyze_toxicity(text: str) -> dict:
             ),
         )
 
-    # --------------------------------------------------------
     # Explicit abuse / violent intent rules
-    # --------------------------------------------------------
-
     rule_result = detect_obvious_abuse(processed_text)
 
     if rule_result:
@@ -548,10 +644,7 @@ def analyze_toxicity(text: str) -> dict:
             "message": None,
         }
 
-    # --------------------------------------------------------
     # Model unavailable
-    # --------------------------------------------------------
-
     if model is None:
         return needs_review_result(
             language=language,
@@ -562,10 +655,7 @@ def analyze_toxicity(text: str) -> dict:
             ),
         )
 
-    # --------------------------------------------------------
     # Model prediction
-    # --------------------------------------------------------
-
     try:
         prediction = model.predict([processed_text])[0]
         prediction_key = str(prediction).lower()
@@ -578,10 +668,7 @@ def analyze_toxicity(text: str) -> dict:
         confidence = 0.0
         class_scores = {}
 
-        # ----------------------------------------------------
         # Decision scores
-        # ----------------------------------------------------
-
         if hasattr(model, "decision_function"):
             scores = np.asarray(
                 model.decision_function([processed_text])
@@ -590,8 +677,7 @@ def analyze_toxicity(text: str) -> dict:
             classes = getattr(model, "classes_", [])
 
             if len(scores) == len(classes) and len(scores) > 0:
-                # Convert scores to relative normalized values.
-                # These are NOT calibrated probabilities.
+                # These normalized scores are NOT calibrated probabilities.
                 shifted = scores - np.max(scores)
                 exp_scores = np.exp(shifted)
                 denominator = np.sum(exp_scores)
@@ -604,6 +690,7 @@ def analyze_toxicity(text: str) -> dict:
                         probabilities,
                     ):
                         class_key = str(class_name).lower()
+
                         display_name = LABEL_NAMES.get(
                             class_key,
                             class_key.capitalize(),
@@ -615,26 +702,22 @@ def analyze_toxicity(text: str) -> dict:
                         )
 
                     predicted_index = int(np.argmax(scores))
+
                     confidence = (
                         float(probabilities[predicted_index]) * 100
                     )
 
-        # ----------------------------------------------------
         # Risk level and harmful flag
-        # ----------------------------------------------------
-
         risk_level = RISK_LEVELS.get(
             prediction_key,
             "unknown",
         )
 
         is_harmful = prediction_key in HARMFUL_LABELS
+
         harm_type = prediction_name if is_harmful else None
 
-        # ----------------------------------------------------
         # Final successful result
-        # ----------------------------------------------------
-
         return {
             "prediction": prediction_name,
             "confidence": round(confidence, 2),
@@ -660,3 +743,4 @@ def analyze_toxicity(text: str) -> dict:
                 "be reliably classified. Please try again."
             ),
         )
+
